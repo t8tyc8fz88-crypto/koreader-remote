@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>KOReader 蓝牙翻页控制台</title>
+    <style>
+        :root { --primary: #4a90e2; --success: #50c878; --warn: #e67e22; --bg: #f0f2f5; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            min-height: 100vh; margin: 0; background-color: var(--bg);
+            user-select: none;
+        }
+        
+        /* 状态指示器 */
+        .status-bar {
+            position: fixed; top: 20px; padding: 8px 16px;
+            background: rgba(0,0,0,0.7); color: white; border-radius: 20px;
+            font-size: 14px; transition: all 0.3s; opacity: 0; pointer-events: none; z-index: 10;
+        }
+        .status-bar.show { opacity: 1; }
+        .status-bar.connected { background: var(--success); }
+
+        /* 设置弹窗遮罩 */
+        .modal-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.5); display: flex; justify-content: center; align-items: center;
+            z-index: 100;
+        }
+        .modal-box {
+            background: white; padding: 30px; border-radius: 16px; width: 85%; max-width: 350px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+        }
+        .modal-box h3 { margin: 0 0 20px; text-align: center; font-size: 18px; }
+        .modal-box input {
+            width: 100%; padding: 12px; margin-bottom: 15px; border: 1px solid #ddd; 
+            border-radius: 8px; font-size: 16px; box-sizing: border-box; outline: none;
+        }
+        .modal-box input:focus { border-color: var(--primary); }
+        .modal-box button {
+            width: 100%; padding: 14px; background: var(--primary); color: white;
+            border: none; border-radius: 8px; font-size: 16px; cursor: pointer;
+        }
+
+        /* 控制面板 */
+        .control-panel {
+            display: flex; gap: 12px; padding: 20px;
+            background: white; border-radius: 16px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.08);
+            flex-wrap: wrap; justify-content: center; max-width: 95vw;
+        }
+        button {
+            padding: 16px 24px; font-size: 16px; font-weight: 600;
+            border: none; border-radius: 12px; cursor: pointer;
+            transition: transform 0.1s, background 0.2s; color: white; min-width: 90px;
+        }
+        button:active { transform: scale(0.95); }
+        .btn-nav { background: var(--primary); }
+        .btn-file { background: var(--success); }
+        .btn-jump { background: var(--warn); }
+
+        /* 顶部小齿轮设置按钮 */
+        .settings-trigger {
+            position: fixed; top: 20px; right: 20px;
+            background: rgba(0,0,0,0.6); color: white; width: 40px; height: 40px;
+            border-radius: 50%; display: flex; justify-content: center; align-items: center;
+            font-size: 20px; cursor: pointer; z-index: 50;
+        }
+
+        .hint { margin-top: 20px; font-size: 12px; color: #888; text-align: center; }
+    </style>
+</head>
+<body>
+
+    <!-- 右上角修改IP按钮 -->
+    <div class="settings-trigger" onclick="openSettings()">⚙️</div>
+
+    <!-- 状态提示条 -->
+    <div id="status" class="status-bar">🔍 等待蓝牙按键...</div>
+
+    <!-- 首次配置弹窗 -->
+    <div id="settingsModal" class="modal-overlay" style="display:none;">
+        <div class="modal-box">
+            <h3>⚙️ 连接 KOReader</h3>
+            <input type="text" id="ipInput" placeholder="IP地址 (例: 192.168.1.100)">
+            <input type="number" id="portInput" placeholder="端口 (例: 8080)">
+            <button onclick="saveSettings()">保存并连接</button>
+        </div>
+    </div>
+
+    <!-- 翻页按钮区 -->
+    <div class="control-panel">
+        <button class="btn-jump" onclick="sendCommand('/koreader/event/GotoViewRel/-100')">⏮ 开头</button>
+        <button class="btn-nav" onclick="sendCommand('/koreader/event/GotoViewRel/-1')">◀ 上一页</button>
+        <button class="btn-file" onclick="sendCommand('/koreader/event/GotoViewRel/0')">📁 目录</button>
+        <button class="btn-nav" onclick="sendCommand('/koreader/event/GotoViewRel/1')">下一页 ▶</button>
+        <button class="btn-jump" onclick="sendCommand('/koreader/event/GotoViewRel/100')">结尾 ⏭</button>
+    </div>
+
+    <div class="hint">💡 蓝牙翻页器通常模拟键盘：<br>← → 翻页 | PageUp/Down 跳章 | Home/End 首尾</div>
+
+<script>
+    // 1. 获取并管理本地存储的 IP 和端口
+    function getBaseUrl() {
+        const ip = localStorage.getItem('koReaderIp');
+        const port = localStorage.getItem('koReaderPort');
+        if (ip && port) {
+            return `http://${ip}:${port}`;
+        }
+        return null;
+    }
+
+    // 2. 打开设置弹窗
+    function openSettings() {
+        const modal = document.getElementById('settingsModal');
+        const ipInput = document.getElementById('ipInput');
+        const portInput = document.getElementById('portInput');
+        
+        // 如果已有旧数据，预填到输入框
+        const savedIp = localStorage.getItem('koReaderIp');
+        const savedPort = localStorage.getItem('koReaderPort');
+        if (savedIp) ipInput.value = savedIp;
+        if (savedPort) portInput.value = savedPort;
+
+        modal.style.display = 'flex';
+    }
+
+    // 3. 保存设置
+    function saveSettings() {
+        const ip = document.getElementById('ipInput').value.trim();
+        const port = document.getElementById('portInput').value.trim();
+        
+        if (!ip || !port) {
+            alert('请输入完整的 IP 地址和端口！');
+            return;
+        }
+        
+        localStorage.setItem('koReaderIp', ip);
+        localStorage.setItem('koReaderPort', port);
+        document.getElementById('settingsModal').style.display = 'none';
+        showStatus(`✅ 已连接: ${ip}:${port}`);
+    }
+
+    // 4. 发送指令核心逻辑
+    function sendCommand(path) {
+        const baseUrl = getBaseUrl();
+        if (!baseUrl) {
+            openSettings(); // 如果没配置过，自动弹出设置框
+            return;
+        }
+        
+        const url = baseUrl + path;
+        showStatus(`📡 发送: ${path.split('/').pop()}`);
+        
+        fetch(url)
+            .then(res => {
+                if(!res.ok) throw new Error('Network Error');
+                console.log('Success:', path);
+            })
+            .catch(err => {
+                console.error(err);
+                showStatus('❌ 连接失败，检查IP/网络', true);
+            });
+    }
+
+    // 5. 蓝牙键盘监听器
+    document.addEventListener('keydown', (e) => {
+        if (e.repeat) return; 
+        switch(e.key) {
+            case 'ArrowLeft': case 'PageUp':
+                e.preventDefault(); sendCommand('/koreader/event/GotoViewRel/-1'); break;
+            case 'ArrowRight': case 'PageDown': case ' ':
+                e.preventDefault(); sendCommand('/koreader/event/GotoViewRel/1'); break;
+            case 'Home':
+                e.preventDefault(); sendCommand('/koreader/event/GotoViewRel/-100'); break;
+            case 'End':
+                e.preventDefault(); sendCommand('/koreader/event/GotoViewRel/100'); break;
+            case 'Enter':
+                e.preventDefault(); sendCommand('/koreader/event/GotoViewRel/0'); break;
+            default:
+                showStatus(`🔑 未知按键: ${e.key}`);
+        }
+    });
+
+    // 6. 状态提示工具
+    function showStatus(msg, isError = false) {
+        const el = document.getElementById('status');
+        el.textContent = msg;
+        el.className = 'status-bar show' + (isError ? '' : ' connected');
+        clearTimeout(el._timer);
+        el._timer = setTimeout(() => { el.className = 'status-bar'; }, 2000);
+    }
+
+    // 7. 页面加载时检查状态
+    window.onload = () => {
+        if (!getBaseUrl()) {
+            openSettings(); // 首次打开直接弹出配置框
+        } else {
+            showStatus('✅ 页面就绪，请按键测试');
+        }
+    };
+</script>
+</body>
+</html>
